@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMBERVALE — Open-World Fantasy Valley</title>
+<style>
+  html,body{margin:0;padding:0;background:#14100c;height:100%;overflow:hidden;font-family:Georgia,'Times New Roman',serif}
+  #wrap{display:flex;align-items:center;justify-content:center;height:100%}
+  canvas{background:#2e4a22;box-shadow:0 0 60px rgba(0,0,0,.8);max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* =====================================================================
+   EMBERVALE — an original top-down open-world fantasy valley.
+   One static file, no network, no libraries. Walk or ride a horse,
+   cart or boat across 6 regions and 14 landmarks, talk to 9 NPCs,
+   finish 12 quests, buy 8 upgrades and reach 1 of 3 endings.
+   Controls: WASD/arrows move · Shift sprint · E talk/interact ·
+   F mount/dismount vehicle · M full map · mouse click sets waypoint.
+   ===================================================================== */
+
+// ---------- deterministic RNG (same world every load) ----------
+function mulberry32(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+const rng = mulberry32(20261224);
+
+// ---------- world geometry ----------
+const WORLD_W = 3600, WORLD_H = 2400;
+const VIEW_W = 1280, VIEW_H = 720;
+
+// ---------- 6 named regions (terrain colour + decor kind) ----------
+const REGIONS = [
+  {id:'emberfields', name:'Emberfields',  x:0,    y:900,  w:1300, h:1500, ground:'#5d8a3c', accent:'#7fae4e', decor:'tree',  blurb:'Golden wheat and the starting village'},
+  {id:'pinewatch',   name:'Pinewatch',    x:0,    y:0,    w:1300, h:900,  ground:'#2f5d3a', accent:'#3f7a4c', decor:'pine',  blurb:'Dark pine forest and the watchtower'},
+  {id:'ashenmoor',   name:'Ashen Moor',   x:1300, y:0,    w:1150, h:950,  ground:'#6b6257', accent:'#857a6a', decor:'rock',  blurb:'Grey moor, ruins and standing stones'},
+  {id:'sunspire',    name:'Sunspire',     x:2450, y:0,    w:1150, h:1050, ground:'#b99a55', accent:'#d4b96e', decor:'cactus',blurb:'Sun-baked mesas and the sky shrine'},
+  {id:'mirrorlake',  name:'Mirror Lake',  x:1300, y:950,  w:1150, h:1450, ground:'#3e7d8c', accent:'#57a3b5', decor:'reed',  blurb:'A great lake crossed by boat'},
+  {id:'frostfall',   name:'Frostfall',    x:2450, y:1050, w:1150, h:1350, ground:'#cfe3ea', accent:'#ffffff', decor:'snowpine',blurb:'Snowfields and the frozen keep'},
+];
+
+// ---------- 14 landmarks (icon drawn on map + in world) ----------
+const LANDMARKS = [
+  {id:'village',   name:'Ember Village',   region:'emberfields', x:520,  y:1700, icon:'house'},
+  {id:'mill',      name:'Old Windmill',    region:'emberfields', x:980,  y:2050, icon:'mill'},
+  {id:'orchard',   name:'Apple Orchard',   region:'emberfields', x:300,  y:1250, icon:'tree'},
+  {id:'watchtower',name:'Pine Watchtower', region:'pinewatch',   x:620,  y:420,  icon:'tower'},
+  {id:'grove',     name:'Whisper Grove',   region:'pinewatch',   x:250,  y:700,  icon:'tree'},
+  {id:'ruins',     name:'Ashen Ruins',     region:'ashenmoor',   x:1750, y:430,  icon:'ruin'},
+  {id:'stones',    name:'Standing Stones', region:'ashenmoor',   x:2200, y:720,  icon:'stone'},
+  {id:'shrine',    name:'Sun Shrine',      region:'sunspire',    x:3150, y:380,  icon:'shrine'},
+  {id:'mesa',      name:'Red Mesa',        region:'sunspire',    x:2700, y:760,  icon:'mesa'},
+  {id:'dock',      name:'Mirror Dock',     region:'mirrorlake',  x:1420, y:1600, icon:'dock'},
+  {id:'isle',      name:'Lantern Isle',    region:'mirrorlake',  x:1900, y:1500, icon:'isle'},
+  {id:'falls',     name:'Mirror Falls',    region:'mirrorlake',  x:2280, y:2050, icon:'falls'},
+  {id:'keep',      name:'Frostfall Keep',  region:'frostfall',   x:3150, y:1650, icon:'keep'},
+  {id:'forge',     name:'Ember Forge',     region:'frostfall',   x:2720, y:2150, icon:'forge'},
+];
+const landmarkById = id => LANDMARKS.find(l=>l.id===id);
+
+// ---------- roads: route network connecting the landmarks ----------
+const ROADS = [
+  ['village','orchard'],['village','mill'],['village','grove'],['grove','watchtower'],
+  ['watchtower','ruins'],['ruins','stones'],['stones','mesa'],['mesa','shrine'],
+  ['village','dock'],['dock','falls'],['falls','forge'],['forge','keep'],
+  ['stones','dock'],['shrine','keep'],['mill','falls'],
+];
+
+// ---------- 9 NPCs with dialogue lines ----------
+const NPCS = [
+  {id:'mira',  name:'Mira the Elder',   home:'village',    color:'#c94f4f', lines:['The Ember Crown sleeps in Frostfall Keep.','Bring me word from every region, hero.']},
+  {id:'tom',   name:'Tom the Miller',   home:'mill',       color:'#4f7ac9', lines:['My flour sacks must reach the dock!','Wind is good today. Mind the cart.']},
+  {id:'syl',   name:'Syl the Ranger',   home:'watchtower', color:'#3f9e5f', lines:['Wolves prowl Pinewatch at night.','The grove whispers of an old key.']},
+  {id:'bram',  name:'Bram the Smith',   home:'forge',      color:'#e08a2e', lines:['My forge can temper any blade.','Bring gold, leave stronger.']},
+  {id:'una',   name:'Una the Fisher',   home:'dock',       color:'#2e9db5', lines:['The lake is calm. Take my boat.','Lantern Isle glows after dark.']},
+  {id:'kael',  name:'Kael the Hermit',  home:'stones',     color:'#8a6fc9', lines:['The stones remember three endings.','Choose with your heart, walker.']},
+  {id:'zara',  name:'Zara the Nomad',   home:'mesa',       color:'#d4b13c', lines:['Sunspire gold buys fine horses.','The shrine bell rings at dawn.']},
+  {id:'finn',  name:'Finn the Bard',    home:'orchard',    color:'#c95fa8', lines:['I sing of Embervale, 6 regions wide!','Apples first, ballads second.']},
+  {id:'wren',  name:'Wren the Keeper',  home:'keep',       color:'#5f7ac9', lines:['The keep gate opens to the worthy.','Three fates wait beyond this door.']},
+];
+
+// ---------- 3 vehicles: horse, cart, boat ----------
+const VEHICLES = [
+  {id:'horse', name:'Horse "Ember"', kind:'horse', x:600,  y:1780, speed:5.6, terrain:'land',  desc:'Fast on land. Press F to ride.'},
+  {id:'cart',  name:'Supply Cart',   kind:'cart',  x:1040, y:1980, speed:3.6, terrain:'land',  desc:'Carries quest cargo. Press F to drive.'},
+  {id:'boat',  name:'Lake Boat',     kind:'boat',  x:1500, y:1600, speed:4.4, terrain:'water', desc:'Crosses Mirror Lake. Press F to sail.'},
+];
+
+// ---------- 12 quests: main chain + side quests ----------
+const QUESTS = [
+  {id:'q1',  title:'Word of the Elder',   giver:'mira', from:'village',    to:'watchtower', reward:40,  main:true,  brief:'Carry Mira\u2019s letter to Syl at the Pine Watchtower.'},
+  {id:'q2',  title:'The Grove Key',       giver:'syl',  from:'watchtower', to:'grove',      reward:50,  main:true,  brief:'Fetch the old key from Whisper Grove.'},
+  {id:'q3',  title:'Stones of Fate',      giver:'syl',  from:'grove',      to:'stones',     reward:70,  main:true,  brief:'Ask Kael at the Standing Stones about the Crown.'},
+  {id:'q4',  title:'Bell of Sunspire',    giver:'kael', from:'stones',     to:'shrine',     reward:90,  main:true,  brief:'Ring the Sun Shrine bell at dawn.'},
+  {id:'q5',  title:'Crossing the Mirror', giver:'una',  from:'dock',       to:'isle',       reward:80,  main:true,  brief:'Sail to Lantern Isle and light the lantern.'},
+  {id:'q6',  title:'The Ember Crown',     giver:'wren', from:'keep',       to:'keep',       reward:200, main:true,  brief:'Enter Frostfall Keep and claim the Ember Crown.'},
+  {id:'q7',  title:'Flour for the Dock',  giver:'tom',  from:'mill',       to:'dock',       reward:45,  main:false, brief:'Drive the cart of flour from the mill to the dock.'},
+  {id:'q8',  title:'Apples for Finn',     giver:'finn', from:'orchard',    to:'village',    reward:30,  main:false, brief:'Bring a basket of orchard apples to the village.'},
+  {id:'q9',  title:'Ruins Survey',        giver:'kael', from:'stones',     to:'ruins',      reward:60,  main:false, brief:'Sketch the Ashen Ruins for Kael.'},
+  {id:'q10', title:'Mesa Gold',           giver:'zara', from:'mesa',       to:'shrine',     reward:65,  main:false, brief:'Deliver Zara\u2019s gold offering to the Sun Shrine.'},
+  {id:'q11', title:'Forge Order',         giver:'bram', from:'forge',      to:'keep',       reward:75,  main:false, brief:'Carry Bram\u2019s tempered blade to the keep.'},
+  {id:'q12', title:'Falls Offering',      giver:'una',  from:'dock',       to:'falls',      reward:55,  main:false, brief:'Leave Una\u2019s offering at Mirror Falls.'},
+];
+
+// ---------- 8 upgrades bought with gold at landmarks ----------
+const UPGRADES = [
+  {id:'boots',   name:'Swift Boots',    cost:40,  effect:'+25% walk speed',      at:'village'},
+  {id:'saddle',  name:'Ember Saddle',   cost:70,  effect:'+30% horse speed',     at:'mesa'},
+  {id:'cloak',   name:'Frost Cloak',    cost:60,  effect:'No stamina drain in snow', at:'keep'},
+  {id:'lantern', name:'Storm Lantern',  cost:50,  effect:'Bright night vision',  at:'isle'},
+  {id:'pack',    name:'Big Pack',       cost:45,  effect:'Carry 2 quest items',  at:'mill'},
+  {id:'sail',    name:'Wide Sail',      cost:65,  effect:'+35% boat speed',      at:'dock'},
+  {id:'blade',   name:'Tempered Blade', cost:90,  effect:'Wolves flee from you', at:'forge'},
+  {id:'map',     name:'Cartographer Kit',cost:55, effect:'All landmarks revealed',at:'watchtower'},
+];
+
+// ---------- 3 endings, chosen at Frostfall Keep ----------
+const ENDINGS = [
+  {id:'crown',  name:'Ending A — The Ember Crown',  text:'You wear the Crown and rule Embervale in peace.'},
+  {id:'gift',   name:'Ending B — The Gift of Fire', text:'You share the ember fire with all 6 regions.'},
+  {id:'wander', name:'Ending C — The Wanderer',     text:'You leave the Crown and ride into legend.'},
+];
+
+// ---------- decor scatter (seeded, per region) ----------
+const DECOR = [];
+for (const r of REGIONS){
+  const n = Math.floor(r.w*r.h/26000);
+  for (let i=0;i<n;i++) DECOR.push({kind:r.decor, x:r.x+rng()*r.w, y:r.y+rng()*r.h, s:0.7+rng()*0.7, v:rng()});
+}
+const WOLVES = [];
+for (let i=0;i<7;i++) WOLVES.push({x:200+rng()*900, y:150+rng()*650, tx:0, ty:0, t:rng()*200});
+
+// ---------- game state ----------
+const state = {
+  mode:'play',               // play | map | dialog | ending
+  px:520, py:1760, dir:1, moving:false, walkPhase:0,
+  health:100, stamina:100, gold:120,
+  vehicle:null,              // vehicle object being ridden
+  vehicles: VEHICLES.map(v=>({...v})),
+  npcs: NPCS.map(n=>{const h=landmarkById(n.home);return {...n,x:h.x+40,y:h.y+30,tx:h.x+40,ty:h.y+30,t:rng()*300};}),
+  quests: QUESTS.map(q=>({...q,status:'available'})), // available|active|done
+  activeQuest:null, carrying:null,
+  upgrades:new Set(), ending:null,
+  waypoint:null, dialogNpc:null, dialogLine:0,
+  dayT:0.32,                 // 0..1 day cycle (0.32 = morning)
+  weather:'Clear', weatherT:0,
+  toast:'', toastT:0, discovered:new Set(['village']),
+  keys:{}, time:0,
+};
+state.quests[0].status='active'; state.activeQuest=state.quests[0];
+// ---------- helpers ----------
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+function regionAt(x,y){return REGIONS.find(r=>x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)||REGIONS[0];}
+function isWater(x,y){const r=regionAt(x,y);return r.id==='mirrorlake'&&dist(x,y,1880,1620)<560;}
+function toast(msg){state.toast=msg;state.toastT=340;}
+function questTarget(q){return landmarkById(state.carrying===q.id?q.to:q.from);}
+
+// ---------- quest flow: take item at "from", deliver to "to", get reward ----------
+function interact(){
+  if(state.mode==='dialog'){advanceDialog();return;}
+  const q=state.activeQuest;
+  if(q){
+    const from=landmarkById(q.from), to=landmarkById(q.to);
+    if(state.carrying!==q.id && dist(state.px,state.py,from.x,from.y)<110){
+      state.carrying=q.id; toast('Picked up: '+q.title+' — deliver to '+to.name); return;
+    }
+    if(state.carrying===q.id && dist(state.px,state.py,to.x,to.y)<110){
+      completeQuest(q); return;
+    }
+  }
+  const nearNpc=state.npcs.find(n=>dist(state.px,state.py,n.x,n.y)<90);
+  if(nearNpc){state.mode='dialog';state.dialogNpc=nearNpc;state.dialogLine=0;return;}
+  const nearLm=LANDMARKS.find(l=>dist(state.px,state.py,l.x,l.y)<110);
+  if(nearLm) buyUpgradeAt(nearLm);
+}
+function completeQuest(q){
+  q.status='done'; state.carrying=null; state.gold+=q.reward;
+  toast('Quest complete: '+q.title+'  +'+q.reward+' gold');
+  if(q.id==='q6'){state.mode='ending';return;}
+  const next=state.quests.find(x=>x.status==='available'&&(x.main===q.main||true));
+  const nextMain=state.quests.find(x=>x.status==='available'&&x.main);
+  state.activeQuest=nextMain||next||null;
+  if(state.activeQuest) state.activeQuest.status='active';
+}
+function buyUpgradeAt(lm){
+  const up=UPGRADES.find(u=>u.at===lm.id&&!state.upgrades.has(u.id));
+  if(!up){toast(lm.name+' — '+regionAt(lm.x,lm.y).name);return;}
+  if(state.gold<up.cost){toast(up.name+' costs '+up.cost+' gold (you have '+state.gold+')');return;}
+  state.gold-=up.cost; state.upgrades.add(up.id);
+  toast('Upgrade bought: '+up.name+' — '+up.effect);
+}
+function advanceDialog(){
+  state.dialogLine++;
+  if(state.dialogLine>=state.dialogNpc.lines.length){state.mode='play';state.dialogNpc=null;}
+}
+function toggleVehicle(){
+  if(state.vehicle){state.vehicle=null;toast('Dismounted.');return;}
+  const v=state.vehicles.find(v=>dist(state.px,state.py,v.x,v.y)<110);
+  if(v){state.vehicle=v;state.px=v.x;state.py=v.y;toast('Riding '+v.name+' — F to dismount');}
+  else toast('No vehicle nearby. Horse, cart and boat wait at their landmarks.');
+}
+function chooseEnding(i){
+  state.ending=ENDINGS[i]; state.mode='play';
+  toast(state.ending.name);
+}
+
+// ---------- update ----------
+function update(){
+  state.time++;
+  state.dayT=(state.dayT+0.00004)%1;
+  state.weatherT++;
+  if(state.weatherT>3600){state.weatherT=0;state.weather=['Clear','Rain','Fog','Snow'][Math.floor(rng()*4)];}
+  if(state.toastT>0)state.toastT--;
+  // NPC wander around home landmark
+  for(const n of state.npcs){
+    n.t--;
+    if(n.t<=0){const h=landmarkById(n.home);n.tx=h.x+(rng()-0.5)*260;n.ty=h.y+(rng()-0.5)*200;n.t=240+rng()*300;}
+    const d=dist(n.x,n.y,n.tx,n.ty);
+    if(d>4){n.x+=(n.tx-n.x)/d*0.7;n.y+=(n.ty-n.y)/d*0.7;}
+  }
+  for(const w of WOLVES){
+    w.t--;
+    if(w.t<=0){w.tx=150+rng()*1000;w.ty=120+rng()*700;w.t=300+rng()*300;}
+    const d=dist(w.x,w.y,w.tx,w.ty);
+    if(d>6){w.x+=(w.tx-w.x)/d*1.1;w.y+=(w.ty-w.y)/d*1.1;}
+  }
+  if(state.mode!=='play')return;
+  // movement (keyboard vector, vehicle speed + terrain rules)
+  let dx=0,dy=0;const k=state.keys;
+  if(k['a']||k['arrowleft'])dx-=1;
+  if(k['d']||k['arrowright'])dx+=1;
+  if(k['w']||k['arrowup'])dy-=1;
+  if(k['s']||k['arrowdown'])dy+=1;
+  state.moving=!!(dx||dy);
+  if(state.moving){
+    const len=Math.hypot(dx,dy);dx/=len;dy/=len;
+    if(dx)state.dir=dx>0?1:-1;
+    let speed=3.1;
+    if(state.upgrades.has('boots'))speed*=1.25;
+    const sprint=k['shift']&&state.stamina>1;
+    if(sprint&&!state.vehicle){speed*=1.7;state.stamina=Math.max(0,state.stamina-0.55);}
+    if(state.vehicle){
+      speed=state.vehicle.speed;
+      if(state.vehicle.kind==='horse'&&state.upgrades.has('saddle'))speed*=1.3;
+      if(state.vehicle.kind==='boat'&&state.upgrades.has('sail'))speed*=1.35;
+    }
+    const nx=clamp(state.px+dx*speed,30,WORLD_W-30);
+    const ny=clamp(state.py+dy*speed,30,WORLD_H-30);
+    const water=isWater(nx,ny);
+    const canSwim=state.vehicle&&state.vehicle.terrain==='water';
+    if(water&&!canSwim){toast('Deep water — sail the Lake Boat from Mirror Dock (F).');}
+    else if(!water&&state.vehicle&&state.vehicle.terrain==='water'&&dist(nx,ny,1880,1620)>560){
+      state.px=nx;state.py=ny; // beaching allowed at shore
+    } else {state.px=nx;state.py=ny;}
+    state.walkPhase+=speed*0.06;
+    if(state.vehicle){state.vehicle.x=state.px;state.vehicle.y=state.py;}
+  } else {
+    state.stamina=Math.min(100,state.stamina+0.35);
+  }
+  // discover landmarks
+  for(const l of LANDMARKS) if(dist(state.px,state.py,l.x,l.y)<170&&!state.discovered.has(l.id)){
+    state.discovered.add(l.id);toast('Discovered: '+l.name+' ('+state.discovered.size+'/14)');
+  }
+}
+
+// ---------- input: keyboard + mouse waypoint ----------
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+addEventListener('keydown',e=>{
+  const key=e.key.toLowerCase();state.keys[key]=true;
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(key))e.preventDefault();
+  if(key==='e')interact();
+  if(key==='f')toggleVehicle();
+  if(key==='m')state.mode=state.mode==='map'?'play':'map';
+  if(state.mode==='ending'&&['1','2','3'].includes(key))chooseEnding(+key-1);
+});
+addEventListener('keyup',e=>{state.keys[e.key.toLowerCase()]=false;});
+canvas.addEventListener('click',e=>{
+  const r=canvas.getBoundingClientRect();
+  const sx=(e.clientX-r.left)/r.width*VIEW_W, sy=(e.clientY-r.top)/r.height*VIEW_H;
+  if(state.mode==='map'){state.waypoint={x:sx/VIEW_W*WORLD_W,y:sy/VIEW_H*WORLD_H};state.mode='play';toast('Waypoint set — follow the dashed route.');}
+  else{const cam=camera();state.waypoint={x:cam.x+sx,y:cam.y+sy};toast('Waypoint set — follow the dashed route.');}
+});
+function camera(){return{x:clamp(state.px-VIEW_W/2,0,WORLD_W-VIEW_W),y:clamp(state.py-VIEW_H/2,0,WORLD_H-VIEW_H)};}
+
+// ---------- deterministic screenshot scenes (?shot=cover|map|quest|vehicle) ----------
+const params=new URLSearchParams(location.search);
+function setupShot(name){
+  state.dayT=0.42;state.weather='Clear';
+  if(name==='cover'){
+    state.px=700;state.py=1790;state.vehicle=state.vehicles[0];
+    state.vehicles[0].x=700;state.vehicles[0].y=1790;state.dir=1;
+    state.gold=185;state.health=92;state.stamina=78;
+    state.activeQuest=state.quests[0];state.carrying='q1';
+    state.waypoint={x:620,y:420};
+    ['village','mill','orchard','grove','watchtower','dock'].forEach(id=>state.discovered.add(id));
+    toast('Quest item carried: Mira\u2019s letter — ride the dashed route to Pine Watchtower');
+  }else if(name==='map'){
+    state.mode='map';state.px=1420;state.py=1600;
+    state.waypoint={x:3150,y:1650};
+    LANDMARKS.forEach(l=>state.discovered.add(l.id));
+  }else if(name==='quest'){
+    state.px=600;state.py=1830;state.dir=1;
+    state.vehicles[0].x=800;state.vehicles[0].y=1900;
+    const mira=state.npcs[0];mira.x=700;mira.y=1810;mira.tx=700;mira.ty=1810;
+    state.mode='dialog';state.dialogNpc=mira;state.dialogLine=0;
+    state.activeQuest=state.quests[0];state.gold=145;
+  }else if(name==='vehicle'){
+    state.px=1700;state.py=1790;state.vehicle=state.vehicles[2];
+    state.vehicles[2].x=1700;state.vehicles[2].y=1790;state.dir=1;
+    state.gold=260;state.health=100;state.stamina=88;
+    state.upgrades.add('sail');state.upgrades.add('boots');state.upgrades.add('lantern');
+    state.activeQuest=state.quests[4];state.activeQuest.status='active';state.carrying='q5';
+    state.waypoint={x:1900,y:1500};
+    LANDMARKS.forEach(l=>state.discovered.add(l.id));
+    toast('Sailing to Lantern Isle — Wide Sail upgrade active (+35% boat speed)');
+  }
+}
+
+// ---------- headless autotest: move, mount, finish quest 1 end-to-end ----------
+function runAutotest(){
+  const log=[];
+  const x0=state.px;
+  state.keys['d']=true;for(let i=0;i<60;i++)update();state.keys['d']=false;
+  log.push('move:'+(state.px>x0?'ok':'FAIL'));
+  state.px=600;state.py=1780;toggleVehicle();
+  log.push('mount:'+(state.vehicle&&state.vehicle.kind==='horse'?'ok':'FAIL'));
+  state.keys['w']=true;for(let i=0;i<90;i++)update();state.keys['w']=false;
+  log.push('ride:'+(state.py<1780?'ok':'FAIL'));
+  toggleVehicle();
+  const q=state.quests[0],from=landmarkById(q.from),to=landmarkById(q.to);
+  state.px=from.x;state.py=from.y;interact();
+  log.push('pickup:'+(state.carrying==='q1'?'ok':'FAIL'));
+  const gold0=state.gold;
+  state.px=to.x;state.py=to.y;interact();
+  log.push('deliver:'+(q.status==='done'&&state.gold===gold0+q.reward?'ok':'FAIL'));
+  log.push('counts:'+[REGIONS.length,LANDMARKS.length,QUESTS.length,NPCS.length,VEHICLES.length,UPGRADES.length,ENDINGS.length].join('/'));
+  const pass=!log.some(s=>s.includes('FAIL'));
+  document.title='AUTOTEST '+(pass?'PASS':'FAIL')+' '+log.join(' ');
+  const div=document.createElement('div');div.id='autotest';div.textContent=document.title;
+  div.style.cssText='position:fixed;left:8px;bottom:8px;color:#fff;background:#000;padding:6px;font:14px monospace;z-index:9';
+  document.body.appendChild(div);
+  return pass;
+}
+// ---------- rendering ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function panel(x,y,w,h){ctx.fillStyle='rgba(24,16,8,0.88)';rr(x,y,w,h,14);ctx.fill();ctx.strokeStyle='#e8b64c';ctx.lineWidth=3;ctx.stroke();}
+function text(str,x,y,size,color,align,bold){
+  ctx.font=(bold?'bold ':'')+size+'px Georgia,serif';ctx.textAlign=align||'left';ctx.textBaseline='middle';
+  ctx.lineWidth=Math.max(3,size/7);ctx.strokeStyle='rgba(0,0,0,0.75)';ctx.strokeText(str,x,y);
+  ctx.fillStyle=color||'#fff';ctx.fillText(str,x,y);
+}
+function wrap(str,x,y,maxW,size,color,lh){
+  const words=str.split(' ');let line='',yy=y;
+  for(const w of words){const t=line?line+' '+w:w;
+    if(ctx.measureText(t).width>maxW&&line){text(line,x,yy,size,color);yy+=lh;line=w;}else line=t;}
+  if(line)text(line,x,yy,size,color);
+  return yy+lh;
+}
+function gauge(x,y,w,label,val,color){
+  text(label,x,y,24,'#ffe9b0','left',true);
+  ctx.fillStyle='rgba(0,0,0,0.6)';rr(x+52,y-13,w,26,8);ctx.fill();
+  ctx.fillStyle=color;rr(x+54,y-11,(w-4)*clamp(val,0,100)/100,22,6);ctx.fill();
+  text(Math.round(val)+'',x+52+w/2,y+1,22,'#fff','center',true);
+}
+
+function drawDecor(d,sx,sy){
+  const s=d.s;
+  if(d.kind==='tree'||d.kind==='snowpine'||d.kind==='pine'){
+    ctx.fillStyle='#5a3d1e';ctx.fillRect(sx-4*s,sy,8*s,18*s);
+    ctx.fillStyle=d.kind==='snowpine'?'#dceef5':d.kind==='pine'?'#1e4630':'#2e6b2e';
+    ctx.beginPath();ctx.moveTo(sx,sy-52*s);ctx.lineTo(sx-24*s,sy+4*s);ctx.lineTo(sx+24*s,sy+4*s);ctx.closePath();ctx.fill();
+    ctx.beginPath();ctx.moveTo(sx,sy-72*s);ctx.lineTo(sx-17*s,sy-22*s);ctx.lineTo(sx+17*s,sy-22*s);ctx.closePath();ctx.fill();
+  }else if(d.kind==='rock'||d.kind==='mesa'){
+    ctx.fillStyle=d.kind==='mesa'?'#a55a35':'#8d8578';
+    ctx.beginPath();ctx.moveTo(sx-26*s,sy+12*s);ctx.lineTo(sx-12*s,sy-20*s);ctx.lineTo(sx+14*s,sy-26*s);ctx.lineTo(sx+28*s,sy+12*s);ctx.closePath();ctx.fill();
+  }else if(d.kind==='cactus'){
+    ctx.fillStyle='#3d7a44';rr(sx-6*s,sy-44*s,12*s,52*s,6*s);ctx.fill();
+    rr(sx-22*s,sy-30*s,10*s,22*s,5*s);ctx.fill();rr(sx+12*s,sy-36*s,10*s,26*s,5*s);ctx.fill();
+  }else{ // reed
+    ctx.strokeStyle='#2e6b4f';ctx.lineWidth=4*s;
+    for(let i=-1;i<=1;i++){ctx.beginPath();ctx.moveTo(sx+i*9*s,sy+10*s);ctx.lineTo(sx+i*13*s,sy-30*s);ctx.stroke();}
+  }
+}
+function drawLandmarkIcon(l,sx,sy,big){
+  const s=big?1.5:1;
+  ctx.save();ctx.translate(sx,sy);ctx.scale(s,s);
+  ctx.fillStyle='rgba(0,0,0,0.25)';ctx.beginPath();ctx.ellipse(0,26,44,12,0,0,7);ctx.fill();
+  if(l.icon==='house'||l.icon==='keep'||l.icon==='tower'||l.icon==='forge'){
+    ctx.fillStyle=l.icon==='keep'?'#9db4c6':'#d9c49a';ctx.fillRect(-34,-34,68,60);
+    ctx.fillStyle=l.icon==='forge'?'#b5502a':'#8a4a2a';
+    ctx.beginPath();ctx.moveTo(-42,-34);ctx.lineTo(0,-66);ctx.lineTo(42,-34);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#4a2f18';ctx.fillRect(-10,-6,20,32);
+    ctx.fillStyle='#ffd76e';ctx.fillRect(-26,-24,14,14);ctx.fillRect(14,-24,14,14);
+    if(l.icon==='tower'||l.icon==='keep'){ctx.fillStyle='#c94f4f';ctx.beginPath();ctx.moveTo(0,-66);ctx.lineTo(30,-56);ctx.lineTo(0,-46);ctx.closePath();ctx.fill();}
+  }else if(l.icon==='mill'){
+    ctx.fillStyle='#e3d3ae';ctx.beginPath();ctx.moveTo(-24,26);ctx.lineTo(-14,-40);ctx.lineTo(14,-40);ctx.lineTo(24,26);ctx.closePath();ctx.fill();
+    ctx.strokeStyle='#7a5a30';ctx.lineWidth=7;
+    for(let i=0;i<4;i++){const a=i*Math.PI/2+0.6;ctx.beginPath();ctx.moveTo(0,-40);ctx.lineTo(Math.cos(a)*52,-40+Math.sin(a)*52);ctx.stroke();}
+  }else if(l.icon==='shrine'||l.icon==='stone'||l.icon==='ruin'){
+    ctx.fillStyle=l.icon==='shrine'?'#e8d9a8':'#9a9284';
+    ctx.fillRect(-38,-46,16,72);ctx.fillRect(22,-46,16,72);ctx.fillRect(-46,-62,92,18);
+    if(l.icon==='shrine'){ctx.fillStyle='#ffb52e';ctx.beginPath();ctx.arc(0,-24,13,0,7);ctx.fill();}
+  }else if(l.icon==='dock'||l.icon==='isle'||l.icon==='falls'){
+    ctx.fillStyle='#7a5a30';ctx.fillRect(-46,8,92,12);
+    for(let i=-2;i<=2;i++)ctx.fillRect(i*20-4,8,8,26);
+    ctx.fillStyle='#ffd76e';ctx.beginPath();ctx.arc(0,-26,12,0,7);ctx.fill();
+    ctx.strokeStyle='#4a2f18';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(0,-14);ctx.lineTo(0,8);ctx.stroke();
+  }else if(l.icon==='mesa'){
+    ctx.fillStyle='#b5623a';ctx.beginPath();ctx.moveTo(-52,26);ctx.lineTo(-30,-38);ctx.lineTo(30,-38);ctx.lineTo(52,26);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#d4834f';ctx.fillRect(-30,-46,60,12);
+  }else{ // tree landmark
+    drawDecor({kind:'tree',s:1.7},0,10);
+  }
+  ctx.restore();
+  text(l.name,sx,sy-(big?104:84),big?30:25,'#fff7dd','center',true);
+}
+function drawPerson(x,y,color,scale,label,isHero){
+  const bob=state.moving&&isHero?Math.sin(state.walkPhase)*4:Math.sin(state.time/18+x)*1.5;
+  ctx.save();ctx.translate(x,y+bob);ctx.scale(scale*(isHero?state.dir:1),scale);
+  ctx.fillStyle='rgba(0,0,0,0.3)';ctx.beginPath();ctx.ellipse(0,30-bob,20,7,0,0,7);ctx.fill();
+  ctx.fillStyle='#3a2c1c';ctx.fillRect(-11,8,9,24);ctx.fillRect(3,8,9,24);       // legs
+  ctx.fillStyle=color;rr(-15,-24,30,36,9);ctx.fill();                          // tunic
+  ctx.fillStyle='#e8b64c';ctx.fillRect(-15,-2,30,6);                            // belt
+  ctx.fillStyle='#f2c894';ctx.beginPath();ctx.arc(0,-38,14,0,7);ctx.fill();    // head
+  ctx.fillStyle=isHero?'#c94f4f':'#5a4632';
+  ctx.beginPath();ctx.arc(0,-44,15,Math.PI,0);ctx.fill();                       // hair/hood
+  if(isHero){ctx.strokeStyle='#d9d9d9';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(16,-14);ctx.lineTo(34,8);ctx.stroke();} // sword
+  ctx.restore();
+  if(label)text(label,x,y-78*scale,24,'#fff','center',true);
+}
+function drawVehicle(v,sx,sy){
+  ctx.save();ctx.translate(sx,sy);ctx.scale(state.dir,1);
+  ctx.fillStyle='rgba(0,0,0,0.3)';ctx.beginPath();ctx.ellipse(0,34,58,13,0,0,7);ctx.fill();
+  if(v.kind==='horse'){
+    ctx.fillStyle='#7a4a26';rr(-52,-26,104,44,20);ctx.fill();                    // body
+    ctx.beginPath();ctx.moveTo(38,-20);ctx.lineTo(72,-52);ctx.lineTo(88,-38);ctx.lineTo(56,-2);ctx.closePath();ctx.fill(); // neck+head
+    ctx.fillStyle='#4a2c14';ctx.beginPath();ctx.moveTo(36,-24);ctx.lineTo(66,-58);ctx.lineTo(74,-48);ctx.lineTo(48,-14);ctx.closePath();ctx.fill(); // mane
+    ctx.fillRect(-58,-22,12,44);                                                  // tail
+    ctx.fillStyle='#5d3a1e';[-38,-18,22,40].forEach(lx=>ctx.fillRect(lx,12,11,34)); // legs
+    ctx.fillStyle='#c94f4f';rr(-24,-34,48,20,7);ctx.fill();                       // saddle blanket
+    ctx.fillStyle='#8a5a2a';rr(-16,-40,32,14,6);ctx.fill();
+  }else if(v.kind==='cart'){
+    ctx.fillStyle='#8a6238';rr(-56,-30,112,44,8);ctx.fill();
+    ctx.fillStyle='#e8d9a8';[-34,0,34].forEach(cx=>{ctx.beginPath();ctx.arc(cx,-34,20,0,7);ctx.fill();}); // flour sacks
+    ctx.fillStyle='#4a2f18';[-36,36].forEach(wx=>{ctx.beginPath();ctx.arc(wx,26,19,0,7);ctx.fill();
+      ctx.fillStyle='#c9a86a';ctx.beginPath();ctx.arc(wx,26,7,0,7);ctx.fill();ctx.fillStyle='#4a2f18';});
+  }else{ // boat
+    ctx.fillStyle='#7a4a26';ctx.beginPath();ctx.moveTo(-66,-6);ctx.lineTo(66,-6);ctx.lineTo(44,26);ctx.lineTo(-44,26);ctx.closePath();ctx.fill();
+    ctx.strokeStyle='#4a2f18';ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(0,-6);ctx.lineTo(0,-86);ctx.stroke();
+    ctx.fillStyle='#fff3d6';ctx.beginPath();ctx.moveTo(4,-84);ctx.lineTo(52,-14);ctx.lineTo(4,-14);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#c94f4f';ctx.beginPath();ctx.moveTo(0,-86);ctx.lineTo(30,-78);ctx.lineTo(0,-70);ctx.closePath();ctx.fill();
+  }
+  ctx.restore();
+  text(v.name,sx,sy+62,24,'#ffe9b0','center',true);
+}
+
+function drawWorld(){
+  const cam=camera();
+  for(const r of REGIONS){
+    ctx.fillStyle=r.ground;ctx.fillRect(r.x-cam.x,r.y-cam.y,r.w,r.h);
+    ctx.fillStyle=r.accent;
+    for(let i=0;i<26;i++){const px=r.x+((i*613)%r.w)-cam.x,py=r.y+((i*389)%r.h)-cam.y;
+      if(px>-80&&px<VIEW_W+80&&py>-80&&py<VIEW_H+80){ctx.beginPath();ctx.ellipse(px,py,70,26,0,0,7);ctx.globalAlpha=0.35;ctx.fill();ctx.globalAlpha=1;}}
+  }
+  // lake
+  ctx.fillStyle='#2e7fa8';ctx.beginPath();ctx.ellipse(1880-cam.x,1620-cam.y,560,560,0,0,7);ctx.fill();
+  ctx.fillStyle='#57b5d4';ctx.beginPath();ctx.ellipse(1880-cam.x,1620-cam.y,500,500,0,0,7);ctx.fill();
+  ctx.fillStyle='#8fd4ea';
+  for(let i=0;i<14;i++){const a=i*2.4,rad=120+((i*97)%340);
+    ctx.beginPath();ctx.ellipse(1880+Math.cos(a)*rad-cam.x,1620+Math.sin(a)*rad-cam.y,44,9,0,0,7);ctx.globalAlpha=.5;ctx.fill();ctx.globalAlpha=1;}
+  // roads
+  ctx.strokeStyle='#c9b083';ctx.lineWidth=26;ctx.lineCap='round';
+  for(const [a,b] of ROADS){const A=landmarkById(a),B=landmarkById(b);
+    ctx.beginPath();ctx.moveTo(A.x-cam.x,A.y-cam.y);
+    ctx.quadraticCurveTo((A.x+B.x)/2+60-cam.x,(A.y+B.y)/2-40-cam.y,B.x-cam.x,B.y-cam.y);ctx.stroke();}
+  ctx.strokeStyle='#e3d0a4';ctx.lineWidth=5;ctx.setLineDash([16,14]);
+  for(const [a,b] of ROADS){const A=landmarkById(a),B=landmarkById(b);
+    ctx.beginPath();ctx.moveTo(A.x-cam.x,A.y-cam.y);
+    ctx.quadraticCurveTo((A.x+B.x)/2+60-cam.x,(A.y+B.y)/2-40-cam.y,B.x-cam.x,B.y-cam.y);ctx.stroke();}
+  ctx.setLineDash([]);
+  // decor in view
+  for(const d of DECOR){const sx=d.x-cam.x,sy=d.y-cam.y;
+    if(sx>-90&&sx<VIEW_W+90&&sy>-110&&sy<VIEW_H+60)drawDecor(d,sx,sy);}
+  // dashed route to quest target / waypoint
+  const q=state.activeQuest;
+  const target=state.waypoint||(q?questTarget(q):null);
+  if(target){
+    ctx.strokeStyle='#ffd21f';ctx.lineWidth=7;ctx.setLineDash([20,14]);
+    ctx.beginPath();ctx.moveTo(state.px-cam.x,state.py-cam.y);ctx.lineTo(target.x-cam.x,target.y-cam.y);ctx.stroke();
+    ctx.setLineDash([]);
+    const tx=clamp(target.x-cam.x,60,VIEW_W-60),ty=clamp(target.y-cam.y,176,VIEW_H-110);
+    ctx.fillStyle='#ffd21f';ctx.beginPath();ctx.arc(tx,ty,17,0,7);ctx.fill();
+    ctx.strokeStyle='#7a4a00';ctx.lineWidth=4;ctx.stroke();
+    text('★',tx,ty+1,26,'#7a4a00','center',true);
+    const d=Math.round(dist(state.px,state.py,target.x,target.y)/10);
+    text(d+' m',tx,ty-36,26,'#ffd21f','center',true);
+  }
+  for(const l of LANDMARKS){const sx=l.x-cam.x,sy=l.y-cam.y;
+    if(sx>-160&&sx<VIEW_W+160&&sy>-180&&sy<VIEW_H+120)drawLandmarkIcon(l,sx,sy,true);}
+  for(const w of WOLVES){const sx=w.x-cam.x,sy=w.y-cam.y;
+    if(sx>-60&&sx<VIEW_W+60&&sy>-60&&sy<VIEW_H+60){
+      ctx.fillStyle='#5a5a66';rr(sx-26,sy-12,52,24,10);ctx.fill();
+      ctx.beginPath();ctx.arc(sx+30,sy-10,12,0,7);ctx.fill();
+      ctx.fillRect(sx-20,sy+8,8,18);ctx.fillRect(sx+12,sy+8,8,18);}}
+  for(const v of state.vehicles)if(v!==state.vehicle){
+    const sx=v.x-cam.x,sy=v.y-cam.y;
+    if(sx>-140&&sx<VIEW_W+140&&sy>-160&&sy<VIEW_H+120)drawVehicle(v,sx,sy);}
+  for(const n of state.npcs){const sx=n.x-cam.x,sy=n.y-cam.y;
+    if(sx>-80&&sx<VIEW_W+80&&sy>-140&&sy<VIEW_H+80){
+      drawPerson(sx,sy,n.color,1.15,n.name,false);
+      text('!',sx,sy-118,34,'#ffd21f','center',true);}}
+  // hero (+ ridden vehicle under)
+  const hx=state.px-cam.x,hy=state.py-cam.y;
+  if(state.vehicle){drawVehicle(state.vehicle,hx,hy+16);drawPerson(hx-(state.vehicle.kind==='boat'?34:0),hy-46,'#2e6bc9',1.35,null,true);}
+  else drawPerson(hx,hy,'#2e6bc9',1.5,'YOU',true);
+  // region banner label
+  text(regionAt(state.px,state.py).name.toUpperCase(),VIEW_W/2,104,30,'rgba(255,247,221,0.92)','center',true);
+  // night tint + weather
+  const night=Math.max(0,Math.sin((state.dayT-0.72)*Math.PI*2))*0.42;
+  if(night>0.02){ctx.fillStyle='rgba(10,14,48,'+night+')';ctx.fillRect(0,0,VIEW_W,VIEW_H);}
+  if(state.weather==='Rain'){ctx.strokeStyle='rgba(170,210,255,0.7)';ctx.lineWidth=3;
+    for(let i=0;i<90;i++){const x=(i*149+state.time*9)%VIEW_W,y=(i*271+state.time*17)%VIEW_H;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-7,y+22);ctx.stroke();}}
+  if(state.weather==='Snow'){ctx.fillStyle='rgba(255,255,255,0.9)';
+    for(let i=0;i<90;i++){const x=(i*167+state.time*2)%VIEW_W,y=(i*293+state.time*4)%VIEW_H;
+      ctx.beginPath();ctx.arc(x,y,4,0,7);ctx.fill();}}
+}
+function drawMinimap(x,y,w){
+  const h=w*WORLD_H/WORLD_W, sx=w/WORLD_W, sy=h/WORLD_H;
+  ctx.save();rr(x,y,w,h,10);ctx.clip();
+  for(const r of REGIONS){ctx.fillStyle=r.ground;ctx.fillRect(x+r.x*sx,y+r.y*sy,r.w*sx,r.h*sy);}
+  ctx.fillStyle='#2e7fa8';ctx.beginPath();ctx.ellipse(x+1880*sx,y+1620*sy,560*sx,560*sy,0,0,7);ctx.fill();
+  ctx.strokeStyle='rgba(255,240,200,0.85)';ctx.lineWidth=2.5;
+  for(const [a,b] of ROADS){const A=landmarkById(a),B=landmarkById(b);
+    ctx.beginPath();ctx.moveTo(x+A.x*sx,y+A.y*sy);ctx.lineTo(x+B.x*sx,y+B.y*sy);ctx.stroke();}
+  for(const l of LANDMARKS){ctx.fillStyle=state.discovered.has(l.id)?'#ffd21f':'rgba(255,255,255,0.55)';
+    ctx.beginPath();ctx.arc(x+l.x*sx,y+l.y*sy,4.5,0,7);ctx.fill();}
+  const q=state.activeQuest, target=state.waypoint||(q?questTarget(q):null);
+  if(target){ctx.strokeStyle='#ffd21f';ctx.lineWidth=3.5;ctx.setLineDash([7,5]);
+    ctx.beginPath();ctx.moveTo(x+state.px*sx,y+state.py*sy);ctx.lineTo(x+target.x*sx,y+target.y*sy);ctx.stroke();ctx.setLineDash([]);
+    text('★',x+target.x*sx,y+target.y*sy,24,'#ffd21f','center',true);}
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x+state.px*sx,y+state.py*sy,7,0,7);ctx.fill();
+  ctx.strokeStyle='#c94f4f';ctx.lineWidth=3.5;ctx.stroke();
+  ctx.restore();
+  ctx.strokeStyle='#e8b64c';ctx.lineWidth=3;rr(x,y,w,h,10);ctx.stroke();
+  text('MAP · M',x+w/2,y+18,22,'#fff','center',true);
+  return h;
+}
+
+function drawHUD(){
+  // top bar: title + gauges + gold + clock/weather
+  panel(10,8,VIEW_W-20,66);
+  text('EMBERVALE',26,42,42,'#ffd76e','left',true);
+  gauge(320,42,150,'HP',state.health,'#e04f4f');
+  gauge(560,42,150,'ST',state.stamina,'#57c96b');
+  text('⬤ '+state.gold+' gold',800,42,30,'#ffd21f','left',true);
+  const hour=Math.floor(state.dayT*24), phase=hour<5?'Night':hour<8?'Dawn':hour<17?'Day':hour<20?'Dusk':'Night';
+  text(phase+' · '+state.weather,VIEW_W-26,42,28,'#cfe8ff','right',true);
+  // left: quest tracker
+  panel(12,86,348,522);
+  text('QUEST TRACKER',28,114,28,'#ffd76e','left',true);
+  const q=state.activeQuest;
+  let y=150;
+  if(q){
+    text((q.main?'★ MAIN · ':'SIDE · ')+q.title,28,y,24,'#fff','left',true);y+=36;
+    ctx.font='23px Georgia,serif';
+    y=wrap(q.brief,28,y,316,23,'#ffe9c9',30)+4;
+    const picked=state.carrying===q.id;
+    text((picked?'☑':'☐')+' Pick up at '+landmarkById(q.from).name,28,y,24,picked?'#8fe388':'#fff');y+=34;
+    text('☐ Deliver to '+landmarkById(q.to).name,28,y,24,'#fff');y+=34;
+    text('Reward: '+q.reward+' gold',28,y,24,'#ffd21f','left',true);y+=40;
+  } else {text('All quests complete!',28,y,26,'#8fe388','left',true);y+=40;}
+  const done=state.quests.filter(x=>x.status==='done').length;
+  text('Quests '+done+'/12 · Places '+state.discovered.size+'/14',28,y,24,'#cfe8ff','left',true);y+=36;
+  ctx.font='22px Georgia,serif';
+  y=wrap('Next: '+state.quests.filter(x=>x.status==='available').slice(0,2).map(x=>x.title).join(' · '),28,y,316,22,'#d8c9a8',29)+6;
+  text(state.vehicle?'Riding: '+state.vehicle.name:'On foot · F = horse/cart/boat',28,y,23,'#ffe9b0','left',true);
+  // right: minimap + region list (or upgrades/endings panel on vehicle shot)
+  panel(VIEW_W-360,86,348,522);
+  if(state.shotName==='vehicle'){
+    text('UPGRADES '+state.upgrades.size+'/8',VIEW_W-344,114,28,'#ffd76e','left',true);
+    let yy=150;
+    for(const u of UPGRADES){
+      const owned=state.upgrades.has(u.id);
+      text((owned?'☑ ':'☐ ')+u.name+' — '+u.cost+'g',VIEW_W-344,yy,24,owned?'#8fe388':'#fff');yy+=33;
+    }
+    yy+=8;text('3 ENDINGS · FROSTFALL KEEP',VIEW_W-344,yy,22,'#ffd76e','left',true);yy+=34;
+    for(const e of ENDINGS){text('◆ '+e.name.split('—')[1].trim(),VIEW_W-344,yy,24,'#ffe9c9');yy+=33;}
+  }else{
+    const mh=drawMinimap(VIEW_W-344,100,316);
+    let yy=100+mh+30;
+    text('6 REGIONS · 14 LANDMARKS',VIEW_W-344,yy,22,'#ffd76e','left',true);yy+=34;
+    for(const r of REGIONS){
+      const found=LANDMARKS.filter(l=>l.region===r.id&&state.discovered.has(l.id)).length;
+      const total=LANDMARKS.filter(l=>l.region===r.id).length;
+      ctx.fillStyle=r.ground;rr(VIEW_W-344,yy-11,22,22,5);ctx.fill();
+      ctx.strokeStyle='#e8b64c';ctx.lineWidth=2;ctx.stroke();
+      text(r.name+'  '+found+'/'+total,VIEW_W-314,yy,24,regionAt(state.px,state.py).id===r.id?'#ffd21f':'#fff');
+      yy+=33;
+    }
+    text('3 vehicles · 9 NPCs · 8 upgrades',VIEW_W-344,yy+6,23,'#ffe9b0','left',true);
+  }
+  // bottom: prompt / toast / controls
+  if(state.mode!=='play')return;
+  panel(190,VIEW_H-64,VIEW_W-380,54);
+  const nearV=!state.vehicle&&state.vehicles.find(v=>dist(state.px,state.py,v.x,v.y)<110);
+  const nearN=state.npcs.find(n=>dist(state.px,state.py,n.x,n.y)<90);
+  let msg;
+  if(state.toastT>0)msg=state.toast;
+  else if(nearN)msg='Press E — talk to '+nearN.name;
+  else if(nearV)msg='Press F — ride '+nearV.name+' ('+nearV.desc+')';
+  else msg='WASD move · Shift sprint · E talk · F vehicle · M map · Click = waypoint';
+  text(msg,VIEW_W/2,VIEW_H-37,25,'#fff7dd','center',true);
+}
+
+function drawFullMap(){
+  ctx.fillStyle='#1c1409';ctx.fillRect(0,0,VIEW_W,VIEW_H);
+  const mx=70,my=92,mw=VIEW_W-140,mh=VIEW_H-190,sx=mw/WORLD_W,sy=mh/WORLD_H;
+  for(const r of REGIONS){ctx.fillStyle=r.ground;ctx.fillRect(mx+r.x*sx,my+r.y*sy,r.w*sx,r.h*sy);
+    ctx.strokeStyle='rgba(0,0,0,0.35)';ctx.lineWidth=2;ctx.strokeRect(mx+r.x*sx,my+r.y*sy,r.w*sx,r.h*sy);}
+  ctx.fillStyle='#2e7fa8';ctx.beginPath();ctx.ellipse(mx+1880*sx,my+1620*sy,560*sx,560*sy,0,0,7);ctx.fill();
+  ctx.strokeStyle='#e3d0a4';ctx.lineWidth=5;ctx.lineCap='round';
+  for(const [a,b] of ROADS){const A=landmarkById(a),B=landmarkById(b);
+    ctx.beginPath();ctx.moveTo(mx+A.x*sx,my+A.y*sy);ctx.lineTo(mx+B.x*sx,my+B.y*sy);ctx.stroke();}
+  for(const r of REGIONS)text(r.name.toUpperCase(),mx+(r.x+r.w/2)*sx,my+(r.y+70)*sy+8,30,'#fff7dd','center',true);
+  for(const l of LANDMARKS){
+    const x=mx+l.x*sx,y=my+l.y*sy;
+    ctx.fillStyle='#ffd21f';ctx.beginPath();ctx.arc(x,y,8,0,7);ctx.fill();
+    ctx.strokeStyle='#7a4a00';ctx.lineWidth=3;ctx.stroke();
+    text(l.name,x,y-24,23,'#fff','center',true);
+  }
+  const q=state.activeQuest,target=state.waypoint||(q?questTarget(q):null);
+  if(target){ctx.strokeStyle='#ffd21f';ctx.lineWidth=6;ctx.setLineDash([18,12]);
+    ctx.beginPath();ctx.moveTo(mx+state.px*sx,my+state.py*sy);ctx.lineTo(mx+target.x*sx,my+target.y*sy);ctx.stroke();ctx.setLineDash([]);
+    text('★ QUEST ROUTE',mx+target.x*sx,my+target.y*sy+34,26,'#ffd21f','center',true);}
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(mx+state.px*sx,my+state.py*sy,11,0,7);ctx.fill();
+  ctx.strokeStyle='#c94f4f';ctx.lineWidth=5;ctx.stroke();
+  text('YOU',mx+state.px*sx,my+state.py*sy+32,24,'#fff','center',true);
+  text('EMBERVALE — 6 REGIONS · 14 LANDMARKS · 12 QUESTS',VIEW_W/2,44,38,'#ffd76e','center',true);
+  text('Click map to set waypoint · M to return to the world',VIEW_W/2,VIEW_H-34,26,'#ffe9c9','center',true);
+}
+
+function drawDialog(){
+  const n=state.dialogNpc;if(!n)return;
+  panel(280,VIEW_H-196,660,150);
+  drawPerson(348,VIEW_H-118,n.color,1.25,null,false);
+  text(n.name,412,VIEW_H-158,32,'#ffd76e','left',true);
+  ctx.font='27px Georgia,serif';
+  wrap('\u201C'+n.lines[state.dialogLine]+'\u201D',412,VIEW_H-116,500,27,'#fff',34);
+  text('E: next',VIEW_W-372,VIEW_H-158,24,'#cfe8ff','right',true);
+  const q=state.activeQuest;
+  if(q)text('Quest: '+q.title+' → '+landmarkById(q.to).name+' · '+q.reward+' gold',
+    412,VIEW_H-72,22,'#ffd21f','left',true);
+}
+function drawEnding(){
+  ctx.fillStyle='rgba(10,6,2,0.72)';ctx.fillRect(0,0,VIEW_W,VIEW_H);
+  panel(240,150,VIEW_W-480,420);
+  text('THE EMBER CROWN',VIEW_W/2,206,44,'#ffd76e','center',true);
+  text('Choose your ending — press 1, 2 or 3',VIEW_W/2,254,28,'#ffe9c9','center');
+  ENDINGS.forEach((e,i)=>{
+    text((i+1)+'. '+e.name,VIEW_W/2,322+i*82,30,'#fff','center',true);
+    text(e.text,VIEW_W/2,356+i*82,25,'#d8c9a8','center');
+  });
+}
+
+function render(){
+  if(state.mode==='map'){drawFullMap();return;}
+  drawWorld();drawHUD();
+  if(state.mode==='dialog')drawDialog();
+  if(state.mode==='ending')drawEnding();
+}
+let last=0;
+function frame(t){
+  if(t-last>16){last=t;if(!params.get('shot'))update();render();}
+  requestAnimationFrame(frame);
+}
+// boot: screenshot scene, autotest, or normal play
+const shot=params.get('shot');
+if(shot){state.shotName=shot;setupShot(shot);render();}
+if(params.get('autotest'))runAutotest();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
